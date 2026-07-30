@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace NTFSHardLinkDedup.Src
 {
@@ -249,16 +250,13 @@ namespace NTFSHardLinkDedup.Src
             }
         }
 
-        public static HashStorageBuilder RestoreFromFile(string filePath, int initialCapacity = 0)
+        public static async Task<HashStorageBuilder> RestoreFromFile(string filePath, int initialCapacity = 0)
         {
             if (!HashListSearcher.IsValidFile(filePath))
                 throw new InvalidDataException("Invalid hashlist file.");
 
-            var searcher = HashListSearcher.OpenAsync(filePath).GetAwaiter().GetResult();
-            using (searcher)
-            {
-                return searcher.RestoreToBuilder(initialCapacity);
-            }
+            var searcher = await HashListSearcher.OpenAsync(filePath);
+            return searcher.RestoreToBuilder(initialCapacity);
         }
 
         private static void WriteChunkHeader(Stream stream, ReadOnlySpan<byte> chunkId, long payloadLength)

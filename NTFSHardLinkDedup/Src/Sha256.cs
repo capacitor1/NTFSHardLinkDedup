@@ -18,11 +18,11 @@ namespace NTFSHardLinkDedup.Src
         private byte[]? _result;
         private bool _disposed;
         private bool _calculated;
-        private ulong _flen = ulong.MaxValue;
+        private ulong _flen;
 
-        public SHA256Calc(string root,ReadOnlySpan<char> path, Func<bool> isCanceled, int bufferSize = 1024 * 1024)
+        public SHA256Calc(string root,string path, Func<bool> isCanceled, int bufferSize = 1024 * 1024)
         {
-            _path = Path.Combine(root,path.ToString());
+            _path = Path.Combine(root,path);
             _isCanceled = isCanceled ?? throw new ArgumentNullException(nameof(isCanceled));
             _bufferSize = bufferSize > 0 ? bufferSize : throw new ArgumentOutOfRangeException(nameof(bufferSize));
             _fileStream = new FileStream(
@@ -67,8 +67,6 @@ namespace NTFSHardLinkDedup.Src
                         break;
 
                     _incrementalHash.AppendData(rentedBuffer, 0, bytesRead);
-
-                    ThrowIfCanceled();
                 }
 
                 _result = _incrementalHash.GetHashAndReset();

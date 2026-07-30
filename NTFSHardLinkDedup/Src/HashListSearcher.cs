@@ -15,16 +15,10 @@ namespace NTFSHardLinkDedup.Src
         HashListSearcher.EntryRecord[] entries,
         string[] paths,
         int[] pathEntryIds,
-        FrozenDictionary<Hash256, int> hashToEntryId) : IDisposable
+        FrozenDictionary<Hash256, int> hashToEntryId,
+        string rawPath)
     {
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
-
-        private readonly string _sourcePath = sourcePath;
-        private readonly HashListInfo _info = info;
-        private readonly EntryRecord[] _entries = entries;
-        private readonly string[] _paths = paths;
-        private readonly int[] _pathEntryIds = pathEntryIds;
-        private readonly FrozenDictionary<Hash256, int> _hashToEntryId = hashToEntryId;
 
         public int MaxResult { get; set; } = 20_000;
 
@@ -69,9 +63,9 @@ namespace NTFSHardLinkDedup.Src
             public readonly int PathCount = pathCount;
         }
 
-        public int EntryCount => _entries.Length;
+        public int EntryCount => entries.Length;
 
-        public string SourcePath => _sourcePath;
+        public string SourcePath => sourcePath;
 
         public static async Task<HashListSearcher> OpenAsync(string filePath, CancellationToken cancellationToken = default)
         {
@@ -119,7 +113,8 @@ namespace NTFSHardLinkDedup.Src
             }
         }
 
-        public HashListInfo GetCounts() => _info;
+        public HashListInfo GetCounts() => info;
+        public string GetName() => rawPath;
 
         public bool TryFindByHash(ReadOnlySpan<byte> hash, out List<HashPathPair>? items)
         {
@@ -127,7 +122,7 @@ namespace NTFSHardLinkDedup.Src
                 throw new ArgumentException("SHA256 hash must be exactly 32 bytes.", nameof(hash));
 
             var key = new Hash256(hash);
-            if (!_hashToEntryId.TryGetValue(key, out int entryId))
+            if (!hashToEntryId.TryGetValue(key, out int entryId))
             {
                 items = null;
                 return false;
@@ -152,9 +147,9 @@ namespace NTFSHardLinkDedup.Src
 
             bool exceeded = false;
 
-            for (int pathId = 0; pathId < _paths.Length; pathId++)
+            for (int pathId = 0; pathId < paths.Length; pathId++)
             {
-                string path = _paths[pathId];
+                string path = paths[pathId];
 
                 if (!MatchesKeywordPattern(path, groups))
                     continue;
@@ -165,56 +160,56 @@ namespace NTFSHardLinkDedup.Src
                     break;
                 }
 
-                ref readonly EntryRecord entry = ref _entries[_pathEntryIds[pathId]];
+                ref readonly EntryRecord entry = ref entries[pathEntryIds[pathId]];
                 items.Add(new HashPathPair(entry.Hash, path, entry.Size));
             }
 
             return new SearchResult(items, exceeded);
         }
 
-        public bool TryGetEntryById(int entryId, out Hash256 hash, out ulong size, out string[]? paths)
+        public bool TryGetEntryById(int entryId, out Hash256 hash, out ulong size, out string[]? paths1)
         {
-            if ((uint)entryId >= (uint)_entries.Length)
+            if ((uint)entryId >= (uint)entries.Length)
             {
                 hash = default;
                 size = 0;
-                paths = null;
+                paths1 = null;
                 return false;
             }
 
-            ref readonly EntryRecord rec = ref _entries[entryId];
+            ref readonly EntryRecord rec = ref entries[entryId];
             hash = rec.Hash;
             size = rec.Size;
 
             var arr = new string[rec.PathCount];
-            Array.Copy(_paths, rec.PathStartIndex, arr, 0, rec.PathCount);
-            paths = arr;
+            Array.Copy(paths, rec.PathStartIndex, arr, 0, rec.PathCount);
+            paths1 = arr;
             return true;
         }
 
         public HashStorageBuilder RestoreToBuilder(int initialCapacity = 0)
         {
-            var builder = new HashStorageBuilder(initialCapacity > 0 ? initialCapacity : _entries.Length);
+            var builder = new HashStorageBuilder(initialCapacity > 0 ? initialCapacity : entries.Length);
 
             Span<byte> hashBytes = stackalloc byte[Hash256.Size];
 
-            for (int entryId = 0; entryId < _entries.Length; entryId++)
+            for (int entryId = 0; entryId < entries.Length; entryId++)
             {
-                ref readonly EntryRecord entry = ref _entries[entryId];
+                ref readonly EntryRecord entry = ref entries[entryId];
                 entry.Hash.CopyTo(hashBytes);
 
                 if (entry.Hash == Hash256.DirectoryMarker)
                 {
                     for (int i = 0; i < entry.PathCount; i++)
                     {
-                        builder.AddDir(_paths[entry.PathStartIndex + i].AsSpan());
+                        builder.AddDir(paths[entry.PathStartIndex + i].AsSpan());
                     }
                 }
                 else
                 {
                     for (int i = 0; i < entry.PathCount; i++)
                     {
-                        builder.AddFile(hashBytes, _paths[entry.PathStartIndex + i].AsSpan(), entry.Size);
+                        builder.AddFile(hashBytes, paths[entry.PathStartIndex + i].AsSpan(), entry.Size);
                     }
                 }
             }
@@ -227,7 +222,7 @@ namespace NTFSHardLinkDedup.Src
             var items = new List<HashPathPair>(Math.Min(MaxResult, 256));
             bool exceeded = false;
 
-            for (int pathId = 0; pathId < _paths.Length; pathId++)
+            for (int pathId = 0; pathId < paths.Length; pathId++)
             {
                 if (items.Count >= MaxResult)
                 {
@@ -235,8 +230,8 @@ namespace NTFSHardLinkDedup.Src
                     break;
                 }
 
-                ref readonly EntryRecord entry = ref _entries[_pathEntryIds[pathId]];
-                items.Add(new HashPathPair(entry.Hash, _paths[pathId], entry.Size));
+                ref readonly EntryRecord entry = ref entries[pathEntryIds[pathId]];
+                items.Add(new HashPathPair(entry.Hash, paths[pathId], entry.Size));
             }
 
             return new SearchResult(items, exceeded);
@@ -244,12 +239,12 @@ namespace NTFSHardLinkDedup.Src
 
         private List<HashPathPair> ExpandEntryToPairs(int entryId)
         {
-            ref readonly EntryRecord entry = ref _entries[entryId];
+            ref readonly EntryRecord entry = ref entries[entryId];
             var list = new List<HashPathPair>(entry.PathCount);
 
             for (int i = 0; i < entry.PathCount; i++)
             {
-                string path = _paths[entry.PathStartIndex + i];
+                string path = paths[entry.PathStartIndex + i];
                 list.Add(new HashPathPair(entry.Hash, path, entry.Size));
             }
 
@@ -331,7 +326,8 @@ namespace NTFSHardLinkDedup.Src
                 [.. entries],
                 [.. paths],
                 [.. pathEntryIds],
-                hashDict.ToFrozenDictionary());
+                hashDict.ToFrozenDictionary(),
+                sourcePath);
         }
 
         private static void ParseHrec(
@@ -583,11 +579,6 @@ namespace NTFSHardLinkDedup.Src
                     throw new EndOfStreamException();
                 total += n;
             }
-        }
-
-        public void Dispose()
-        {
-            // 仅托管内存，无需释放外部资源
         }
     }
 }

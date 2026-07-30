@@ -6,7 +6,7 @@ using System.Text;
 
 namespace NTFSHardLinkDedup.Src
 {
-    public readonly struct Hash256 : IEquatable<Hash256>
+    public readonly struct Hash256 : IEquatable<Hash256>, IComparable<Hash256>
     {
         public const int Size = 32;
 
@@ -58,6 +58,32 @@ namespace NTFSHardLinkDedup.Src
 
         public static bool operator ==(Hash256 left, Hash256 right) => left.Equals(right);
         public static bool operator !=(Hash256 left, Hash256 right) => !left.Equals(right);
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int CompareTo(Hash256 other)
+        {
+            var a1 = BinaryPrimitives.ReverseEndianness(_a);
+            var a2 = BinaryPrimitives.ReverseEndianness(other._a);
+            var r = a1.CompareTo(a2); if (r != 0) return r;
+
+            var b1 = BinaryPrimitives.ReverseEndianness(_b);
+            var b2 = BinaryPrimitives.ReverseEndianness(other._b);
+            r = b1.CompareTo(b2); if (r != 0) return r;
+
+            var c1 = BinaryPrimitives.ReverseEndianness(_c);
+            var c2 = BinaryPrimitives.ReverseEndianness(other._c);
+            r = c1.CompareTo(c2); if (r != 0) return r;
+
+            var d1 = BinaryPrimitives.ReverseEndianness(_d);
+            var d2 = BinaryPrimitives.ReverseEndianness(other._d);
+            return d1.CompareTo(d2);
+        }
+        public override string ToString()
+        {
+            Span<byte> bytes = stackalloc byte[32];
+            CopyTo(bytes);
+            return Convert.ToHexString(bytes);
+        }
     }
 
 }

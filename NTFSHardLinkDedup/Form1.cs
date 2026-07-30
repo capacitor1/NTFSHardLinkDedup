@@ -1,9 +1,16 @@
+using System;
 using NTFSHardLinkDedup.Src;
 using System.Collections.Frozen;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Security.Policy;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
 
 namespace NTFSHardLinkDedup
 {
@@ -146,23 +153,17 @@ namespace NTFSHardLinkDedup
             {
                 this.Icon = (Icon)appIcon.Clone();
             }
-            if (Environment.GetCommandLineArgs().Length >= 2)
-            {
-                string fil = Environment.GetCommandLineArgs()[1];
-                if (File.Exists(fil))
-                {
-                    if (HashListSearcher.IsValidFile(fil))
-                    {
-                        TabCtrl.SelectedIndex = 1;
-                        HLFPath = V_S_HLFPath.Text = fil;
-                    }
-                }
-                else if (Directory.Exists(fil) || fil.EndsWith(":\\$MFT", StringComparison.OrdinalIgnoreCase))
-                {
-                    TabCtrl.SelectedIndex = 0;
-                    M_P_RootPath.Text = fil;
-                }
-            }
+            this.Load += Form1_Load;
+
+            //cmdline
+            if (Environment.GetCommandLineArgs().Length < 2) return;
+            string[] fil = Environment.GetCommandLineArgs()[1..];
+            TabCtrl.SelectedIndex = 1;
+            HLFPath = new List<string>(fil);
+        }
+        private async void Form1_Load(object? sender, System.EventArgs? e)
+        {
+            await LoadAllHLF();
         }
         #region VirtualList+HashRow+ResultList
         private List<HashRow> _rows = new List<HashRow>();
@@ -192,7 +193,7 @@ namespace NTFSHardLinkDedup
 
             var row = _rows[e.ItemIndex];
 
-            var item = new ListViewItem(row.Hash);
+            var item = new ListViewItem(row.Hash.ToString());
             item.SubItems.Add(row.FilePath);
             item.SubItems.Add(row.GetSizeDisplay(UI_ViewKBOnly.Checked, UI_IsIEC.Checked));
 
@@ -219,20 +220,13 @@ namespace NTFSHardLinkDedup
         {
             Comparison<HashRow> comparison = column switch
             {
-                0 => (a, b) => string.Compare(a.Hash, b.Hash, StringComparison.Ordinal),
+                0 => (a, b) => a.Hash.CompareTo(b.Hash),
                 1 => (a, b) => string.Compare(a.FilePath, b.FilePath, StringComparison.OrdinalIgnoreCase),
                 2 => (a, b) => a.SizeBytes.CompareTo(b.SizeBytes),
                 _ => (a, b) => 0
             };
 
-            if (ascending)
-            {
-                _rows.Sort(comparison);
-            }
-            else
-            {
-                _rows.Sort((a, b) => comparison(b, a));
-            }
+            _rows.Sort(ascending ? comparison : (a, b) => comparison(b, a));
         }
         private void UpdateColumnHeaderText()
         {
@@ -245,17 +239,14 @@ namespace NTFSHardLinkDedup
                 V_S_Result.Columns[_sortColumn].Text += _sortAscending ? " ▲" : " ▼";
             }
         }
-        public class HashRow
+        public readonly struct HashRow(Hash256 hash, string filePath, ulong sizeBytes)
         {
-            public string Hash { get; set; } = string.Empty;
-            public string FilePath { get; set; } = string.Empty;
+            public Hash256 Hash { get; } = hash;
+            public string FilePath { get; } = filePath ?? string.Empty;
+            public ulong SizeBytes { get; } = sizeBytes;
 
-            // 真实字节数，用于排序
-            public ulong SizeBytes { get; set; }
-
-            // UI显示值，用于第三列显示
-            public string GetSizeDisplay(bool isKB, bool isIEC) => isKB ? Util.FormatBytesKB(SizeBytes) : Util.FormatBytes(SizeBytes, isIEC);
-
+            public string GetSizeDisplay(bool isKB, bool isIEC)
+                => isKB ? Util.FormatBytesKB(SizeBytes) : Util.FormatBytes(SizeBytes, isIEC);
         }
         #endregion
         private bool IsRunning = false;
@@ -294,7 +285,7 @@ namespace NTFSHardLinkDedup
                 }
                 else if(dr == DialogResult.Cancel)
                 {
-                    Log($"Task canceled because HLF file exists.");
+                    Log("Task canceled because HLF file exists.");
                     return;
                 }
             }
@@ -407,19 +398,19 @@ namespace NTFSHardLinkDedup
                     total = R_norm.Count;
                 }
                 bool finished = false;
-                HashStorageBuilder hashStorageBuilder = HashListSearcher.IsValidFile(M_P_SavePath.Text) ? HashStorageBuilder.RestoreFromFile(M_P_SavePath.Text) : new HashStorageBuilder(capacity: (int)total / 2);
+                HashStorageBuilder hashStorageBuilder = HashListSearcher.IsValidFile(M_P_SavePath.Text) ? await HashStorageBuilder.RestoreFromFile(M_P_SavePath.Text) : new HashStorageBuilder(capacity: (int)total / 2);
                 // UI刷新循环
                 var uiTask1 = Task.Run(async () =>
                 {
                     while (!finished && !IsGlobalStop)
                     {
-                        M_S_ShaCounter.Text = $"{calced} / {total} , {error} errors";
+                        M_S_ShaCounter.Text = $"{calced + exists} / {total} , {error} errors";
                         M_S_Stage.Text = $"Calculating SHA-256...\r\nSkip : {exists}\r\nDiskRead: {Util.ToMBpsString(ioc.ReadSpeed)}";
                         await Task.Delay(1000);
                     }
                     M_S_Stage.Text = $"Calculating SHA-256...\r\nSkip : {exists}\r\nDiskRead: {Util.ToMBpsString(ioc.ReadSpeed)}";
-                    M_S_ShaCounter.Text = $"{calced} / {total} , {error} errors";
-                    Log($"SHA-256 finished:\r\n{calced} / {total} , {error} errors\r\nSkip exists : {exists}\r\nDiskRead: {Util.ToMBpsString(ioc.ReadSpeed)}");
+                    M_S_ShaCounter.Text = $"{calced + exists} / {total} , {error} errors";
+                    Log($"SHA-256 finished:\r\n{calced + exists} / {total} , {error} errors\r\nSkip exists : {exists}\r\nDiskRead: {Util.ToMBpsString(ioc.ReadSpeed)}");
                     ioc.Dispose();
                 });
                 HashSet<string> skippedinsha256 = new HashSet<string>();
@@ -440,7 +431,7 @@ namespace NTFSHardLinkDedup
                             SHA256Calc? calc = null;
                             try
                             {
-                                calc = new SHA256Calc(M_Path, entry.Path, () => IsGlobalStop);
+                                calc = new SHA256Calc(M_Path, entry.PathString, () => IsGlobalStop);
                                 hashStorageBuilder.AddFile(await calc.CalcSha256(), entry.Path, calc.GetFileLen());
                             }
                             catch (TaskCanceledException)
@@ -512,7 +503,7 @@ namespace NTFSHardLinkDedup
                 finished = true;
 
                 //完成计算，清理DiskScan
-                if (ds != null) ds?.Dispose();
+                ds.Dispose();
                 #endregion
 
                 #region NTFS硬链接创建
@@ -589,107 +580,98 @@ namespace NTFSHardLinkDedup
         private void M_T_Stop_Click(object sender, EventArgs e)
         {
             DialogResult dr = MessageBox.Show("Stop task?\r\nCan not resume!", "Info", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (dr == DialogResult.Yes)
-            {
-                if (IsRunning) IsGlobalStop = true;
-            }
+            if (dr != DialogResult.Yes) return;
+            if (IsRunning) IsGlobalStop = true;
         }
 
         private void M_P_SelectSavePath_Click(object sender, EventArgs e)
         {
-            using (var dialog = new SaveFileDialog())
+            using var dialog = new SaveFileDialog();
+            dialog.Title = "Save HashList file";
+            dialog.Filter = "HashList Format (*.hlf)|*.hlf|All (*.*)|*.*";
+            dialog.DefaultExt = "hlf";
+            dialog.AddExtension = true;
+            dialog.OverwritePrompt = true;
+
+            // 默认文件名
+            dialog.FileName = "New List.hlf";
+
+
+            if (dialog.ShowDialog(this) == DialogResult.OK)
             {
-                dialog.Title = "Save HashList file";
-                dialog.Filter = "HashList Format (*.hlf)|*.hlf|All (*.*)|*.*";
-                dialog.DefaultExt = "hlf";
-                dialog.AddExtension = true;
-                dialog.OverwritePrompt = true;
-
-                // 默认文件名
-                dialog.FileName = "New List.hlf";
-
-
-                if (dialog.ShowDialog(this) == DialogResult.OK)
-                {
-                    M_P_SavePath.Text = dialog.FileName;
-                }
+                M_P_SavePath.Text = dialog.FileName;
             }
         }
 
         #region HashListSearch
-        private HashListSearcher? searcher;
-        private string HLFPath = string.Empty;
+        private List<HashListSearcher> searcher = [];
+        private List<string> HLFPath = [string.Empty];
 
         //状态缓存
         private int _TmpResultCount = 0;
         private ulong _TmpTotalSize = 0;
-        private bool _TmpExceedLim = false,_TmpHasResult = false;
+        private bool _TmpExceedLim = false;
 
         private void V_S_Search_Click(object sender, EventArgs e)
         {
             var u = Task.Run(async () =>
             {
-                Search();
+                await Search();
             });
         }
 
         private void V_S_Keywords_KeyDown(object sender, KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.Enter)
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true; // 可选：阻止“滴”一声
+            var u = Task.Run(async () =>
             {
-                e.SuppressKeyPress = true; // 可选：阻止“滴”一声
-                var u = Task.Run(async () =>
-                {
-                    Search();
-                });
-            }
+                await Search();
+            });
         }
-        private async void Search()
+        private async Task Search()
         {
             V_S.Enabled = V_S_HLFPath.Enabled = V_S_Result.Enabled = false;
-            if (searcher == null)
+            if (searcher.Count == 0)
             {
                 MessageBox.Show("No loaded HashList file, please check.", "Warn", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 V_S.Enabled = V_S_HLFPath.Enabled = V_S_Result.Enabled = true;
                 return;
             }
-            searcher.MaxResult = (int)V_S_Max.Value;
+            foreach(HashListSearcher s in searcher)
+                s.MaxResult = (int)V_S_Max.Value;
             //search
             _rows.Clear();
             V_S_Result.VirtualListSize = 0;
 
 
             ShowTabLoading(Page_View);
-            if (V_S_Keywords.Text.StartsWith("H|"))
+            if (V_S_Keywords.Text.StartsWith("H|"))//hash
             {
                 if (Util.TryParseSha256(V_S_Keywords.Text[2..], out var bytes))
                 {
+                    //prepare params
                     ReadOnlySpan<byte> span = bytes;
-                    if (searcher.TryFindByHash(span, out var byHash))
+                    ulong total = 0;
+                    int count = 0;
+                    //
+                    foreach (HashListSearcher s in searcher)
                     {
-                        var data = new List<HashRow>(byHash!.Count);
-                        Span<byte> hash = stackalloc byte[32];
-                        ulong total = 0;
+                        if (!s.TryFindByHash(span, out var byHash)) continue;
+                        string root = Path.GetFileName(s.GetName());
+                        count += byHash!.Count;
                         foreach (var item in byHash!)
                         {
                             //ui
-                            item.Hash.CopyTo(hash);
-                            data.Add(new HashRow
-                            {
-                                Hash = Convert.ToHexString(hash),
-                                FilePath = item.Path,
-                                SizeBytes = item.Size
-                            });
+                            _rows.Add(new HashRow(
+                                item.Hash,
+                                Path.Combine(root, item.Path),
+                                item.Size
+                            ));
                             total += item.Size;
                         }
-                        _rows = data;
-
-                        SaveSResultsInfo(true, false, total, byHash!.Count);
                     }
-                    else
-                    {
-                        SaveSResultsInfo(false, false,0, 0);
-                    }
+                    SaveSResultsInfo(false, total, count);
                 }
                 else
                 {
@@ -699,37 +681,39 @@ namespace NTFSHardLinkDedup
             else
             {
                 //common keywords
-                HashListSearcher.SearchResult sr = searcher.FindByKeyword(V_S_Keywords.Text);
-                var data = new List<HashRow>(sr.Items.Count);
-                Span<byte> hash = stackalloc byte[32];
                 ulong total = 0;
-                foreach (var item in sr.Items)
+                int count = 0;
+                bool isExceed = false;
+                foreach (HashListSearcher s in searcher)
                 {
-                    //ui
-                    item.Hash.CopyTo(hash);
-                    data.Add(new HashRow
+                    HashListSearcher.SearchResult sr = s.FindByKeyword(V_S_Keywords.Text);
+                    count += sr.Items.Count;
+                    string root = Path.GetFileName(s.GetName());
+                    if(sr.ExceededMaxResults) isExceed = true;
+                    foreach (var item in sr.Items)
                     {
-                        Hash = Convert.ToHexString(hash),
-                        FilePath = item.Path,
-                        SizeBytes = item.Size
-                    });
-                    total += item.Size;
+                        //ui
+                        _rows.Add(new HashRow(
+                            item.Hash,
+                            Path.Combine(root, item.Path),
+                            item.Size
+                        ));
+                        total += item.Size;
+                    }
                 }
-                _rows = data;
-
-                SaveSResultsInfo(true, sr.ExceededMaxResults, total, sr.Items.Count);
+                SaveSResultsInfo(isExceed, total, count);
             }
             V_S_Result.VirtualListSize = _rows.Count;
             V_S_Result.Invalidate();
             ShowSResultsInfo();
             V_S.Enabled = V_S_HLFPath.Enabled = V_S_Result.Enabled = true;
             HideTabLoading();
+            await Task.Delay(1);
         }
-        private void SaveSResultsInfo(bool hasresult,bool exceedlim,ulong size,int count)
+        private void SaveSResultsInfo(bool exceedlim,ulong size,int count)
         {
             lock (_lock)
             {
-                _TmpHasResult = hasresult;
                 _TmpExceedLim = exceedlim;
                 _TmpTotalSize = size;
                 _TmpResultCount = count;
@@ -738,56 +722,45 @@ namespace NTFSHardLinkDedup
         private void ShowSResultsInfo() => V_ResultsC.Text = _TmpExceedLim
                     ? $"Results: {_TmpResultCount:N0} ({_TmpTotalSize:N0} B, {Util.FormatBytes(_TmpTotalSize, UI_IsIEC.Checked)}) (Warn:Max results exceeded.)"
                     : $"Results: {_TmpResultCount:N0} ({_TmpTotalSize:N0} B, {Util.FormatBytes(_TmpTotalSize, UI_IsIEC.Checked)})";
-
-
+        
         private void V_S_Max_ValueChanged(object sender, EventArgs e)
         {
-            searcher?.MaxResult = (int)V_S_Max.Value;
+            foreach(HashListSearcher s in searcher)
+                s.MaxResult = (int)V_S_Max.Value;
         }
 
-        private async void V_S_HLFPath_TextChanged(object sender, EventArgs e)
+        private async Task LoadAllHLF()
         {
-            //基础检查
-            if (!File.Exists(V_S_HLFPath.Text)) return;
             V_S.Enabled = V_S_HLFPath.Enabled = V_S_Result.Enabled = false;
-            if (searcher == null)
+            ShowTabLoading(Page_View);
+            //
+            searcher.Clear();
+            foreach (string hlfPath in HLFPath)
             {
-                //init
-                HLFPath = V_S_HLFPath.Text;
-                if (!HashListSearcher.IsValidFile(HLFPath))
-                {
-                    MessageBox.Show("Invalid HashList file, please check again.", "Warn", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    V_S.Enabled = V_S_HLFPath.Enabled = V_S_Result.Enabled = true;
-                    return;
-                }
-
-                ShowTabLoading(Page_View);
-                searcher = await HashListSearcher.OpenAsync(HLFPath);
-                HideTabLoading();
+                if (!File.Exists(hlfPath)) continue;
+                if (!HashListSearcher.IsValidFile(hlfPath)) continue;
+                searcher.Add(await HashListSearcher.OpenAsync(hlfPath));
             }
-            else
+            //
+            HideTabLoading();
+            ulong hc = 0, fc = 0;
+            foreach (HashListSearcher s in searcher)
             {
-                if (HLFPath != V_S_HLFPath.Text)
-                {
-                    HLFPath = V_S_HLFPath.Text;
-                    if (!HashListSearcher.IsValidFile(HLFPath))
-                    {
-                        MessageBox.Show("Invalid HashList file, please check again.", "Warn", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        V_S.Enabled = V_S_HLFPath.Enabled = V_S_Result.Enabled = true;
-                        return;
-                    }
-                    //re-init
-                    searcher.Dispose();
-
-                    ShowTabLoading(Page_View);
-                    searcher = await HashListSearcher.OpenAsync(HLFPath);
-                    HideTabLoading();
-                }
+                HashListSearcher.HashListInfo i = s.GetCounts();
+                hc += (ulong)i.HashCount;
+                fc += (ulong)i.FileCount;
             }
-
-            HashListSearcher.HashListInfo i = searcher.GetCounts();
-            V_Count.Text = $"Loaded {i.HashCount:N0} hashes and {i.FileCount:N0} items";
+            V_Count.Text = $"Loaded {hc:N0} hashes and {fc:N0} items";
             V_S.Enabled = V_S_HLFPath.Enabled = V_S_Result.Enabled = true;
+        }
+
+        private void V_S_HLFPath_TextChanged(object sender, EventArgs e)
+        {
+            string[] preStr = V_S_HLFPath.Text.Split("|");
+            foreach (string str in preStr)
+            {
+                //取消编写该功能。
+            }
         }
 
         private void T_Copy_Click(object sender, EventArgs e)
@@ -812,7 +785,7 @@ namespace NTFSHardLinkDedup
             int i = V_S_Result.SelectedIndices[0];
             try
             {
-                Clipboard.SetText(_rows[i].Hash);
+                Clipboard.SetText(_rows[i].Hash.ToString());
             }
             catch (Exception ex)
             {
@@ -878,7 +851,7 @@ namespace NTFSHardLinkDedup
 
         #endregion
 
-        private void button1_Click(object sender, EventArgs e)
+        private async void button1_Click(object sender, EventArgs e)
         {
             using (var dialog = new OpenFileDialog())
             {
@@ -887,12 +860,14 @@ namespace NTFSHardLinkDedup
                 dialog.AddExtension = true;
                 dialog.CheckFileExists = true;
                 dialog.CheckPathExists = true;
-                dialog.Multiselect = false;
+                dialog.Multiselect = true;
                 dialog.ValidateNames = true;
 
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                 {
-                    V_S_HLFPath.Text = dialog.FileName;
+                    V_S_HLFPath.Text = String.Join("|", dialog.FileNames);//
+                    HLFPath = new List<string>(dialog.FileNames);
+                    await LoadAllHLF();
                 }
             }
         }
@@ -920,20 +895,18 @@ namespace NTFSHardLinkDedup
 
         private void Form1_FormClosing(object sender, FormClosingEventArgs e)
         {
-            if (e.CloseReason == CloseReason.UserClosing && IsRunning)
-            {
-                DialogResult result = MessageBox.Show(
-                    "Are you sure you want to close this window? Any processed data will be lost.",
-                    "Warn",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2
-                );
+            if (e.CloseReason != CloseReason.UserClosing || !IsRunning) return;
+            DialogResult result = MessageBox.Show(
+                "Are you sure you want to close this window? Any processed data will be lost.",
+                "Warn",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2
+            );
 
-                if (result == DialogResult.No)
-                {
-                    e.Cancel = true; // 取消关闭
-                }
+            if (result == DialogResult.No)
+            {
+                e.Cancel = true; // 取消关闭
             }
         }
     }

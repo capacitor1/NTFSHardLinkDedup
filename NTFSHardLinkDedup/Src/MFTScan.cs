@@ -885,20 +885,14 @@ public sealed class MFTScan : IDisposable
 
     private readonly record struct LinkName(ulong ParentFrn, string Name);
 
-    private sealed class FileNode
+    private sealed class FileNode(ulong frn, bool isDirectory)
     {
-        public ulong Frn { get; }
-        public bool IsDirectory { get; set; }
+        public ulong Frn { get; } = frn;
+        public bool IsDirectory { get; set; } = isDirectory;
 
         private bool _hasFirst;
         private LinkName _first;
         private List<LinkName>? _more;
-
-        public FileNode(ulong frn, bool isDirectory)
-        {
-            Frn = frn;
-            IsDirectory = isDirectory;
-        }
 
         public int LinkCount => !_hasFirst ? 0 : (_more is null ? 1 : 1 + _more.Count);
 

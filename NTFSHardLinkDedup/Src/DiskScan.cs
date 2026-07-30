@@ -59,7 +59,6 @@ namespace NTFSHardLinkDedup.Src
         /// </summary>
         public bool IsScanning
         {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get => _state == 1;
         }
 
@@ -74,7 +73,6 @@ namespace NTFSHardLinkDedup.Src
         /// </summary>
         public bool IsCompleted
         {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get => _state == 2;
         }
 
@@ -83,7 +81,6 @@ namespace NTFSHardLinkDedup.Src
         /// </summary>
         public bool IsPaused
         {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get => _state == 3;
         }
 
@@ -99,7 +96,6 @@ namespace NTFSHardLinkDedup.Src
         /// </summary>
         public Task Completion
         {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get => _completionSource.Task;
         }
 

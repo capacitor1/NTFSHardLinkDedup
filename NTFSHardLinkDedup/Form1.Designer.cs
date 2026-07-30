@@ -249,7 +249,7 @@
             // 
             M_S_Log.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             M_S_Log.Location = new Point(245, 36);
-            M_S_Log.MaxLength = int.MaxValue;
+            M_S_Log.MaxLength = Int32.MaxValue;
             M_S_Log.Multiline = true;
             M_S_Log.Name = "M_S_Log";
             M_S_Log.ReadOnly = true;
@@ -605,7 +605,7 @@
             // 
             V_S_Max.Increment = new decimal(new int[] { 10, 0, 0, 0 });
             V_S_Max.Location = new Point(94, 51);
-            V_S_Max.Maximum = new decimal(new int[] { int.MaxValue, 0, 0, 0 });
+            V_S_Max.Maximum = new decimal(new int[] { Int32.MaxValue, 0, 0, 0 });
             V_S_Max.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
             V_S_Max.Name = "V_S_Max";
             V_S_Max.Size = new Size(120, 23);
