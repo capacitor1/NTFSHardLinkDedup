@@ -194,7 +194,7 @@ namespace NTFSHardLinkDedup
             var row = _rows[e.ItemIndex];
 
             var item = new ListViewItem(row.Hash.ToString());
-            item.SubItems.Add(row.FilePath);
+            item.SubItems.Add(Path.Combine(row.Root, row.FilePath));
             item.SubItems.Add(row.GetSizeDisplay(UI_ViewKBOnly.Checked, UI_IsIEC.Checked));
 
             e.Item = item;
@@ -239,11 +239,12 @@ namespace NTFSHardLinkDedup
                 V_S_Result.Columns[_sortColumn].Text += _sortAscending ? " ▲" : " ▼";
             }
         }
-        public readonly struct HashRow(Hash256 hash, string filePath, ulong sizeBytes)
+        public readonly struct HashRow(Hash256 hash, string filePath, ulong sizeBytes,string root)
         {
             public Hash256 Hash { get; } = hash;
-            public string FilePath { get; } = filePath ?? string.Empty;
+            public string FilePath { get; } = filePath;
             public ulong SizeBytes { get; } = sizeBytes;
+            public string Root { get; } = root;
 
             public string GetSizeDisplay(bool isKB, bool isIEC)
                 => isKB ? Util.FormatBytesKB(SizeBytes) : Util.FormatBytes(SizeBytes, isIEC);
@@ -665,8 +666,9 @@ namespace NTFSHardLinkDedup
                             //ui
                             _rows.Add(new HashRow(
                                 item.Hash,
-                                Path.Combine(root, item.Path),
-                                item.Size
+                                item.Path.ToString(),
+                                item.Size,
+                                root
                             ));
                             total += item.Size;
                         }
@@ -695,8 +697,9 @@ namespace NTFSHardLinkDedup
                         //ui
                         _rows.Add(new HashRow(
                             item.Hash,
-                            Path.Combine(root, item.Path),
-                            item.Size
+                            item.Path.ToString(),
+                            item.Size,
+                            root
                         ));
                         total += item.Size;
                     }

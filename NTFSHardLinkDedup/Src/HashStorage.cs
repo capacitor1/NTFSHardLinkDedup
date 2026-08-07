@@ -10,7 +10,8 @@ namespace NTFSHardLinkDedup.Src
 {
     public sealed class HashStorageBuilder(int capacity = 0)
     {
-        private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
+        // UTF‑16 LE (no BOM) — matches .NET internal char layout for zero‑copy reinterpretation on read
+        private static readonly UnicodeEncoding Unicode = new UnicodeEncoding(false, false);
 
         private readonly Dictionary<Hash256, EntryBucket> _map = capacity > 0
                 ? new Dictionary<Hash256, EntryBucket>(capacity)
@@ -47,7 +48,7 @@ namespace NTFSHardLinkDedup.Src
         private static class FormatConstants
         {
             public static ReadOnlySpan<byte> Magic => "HashList"u8;
-            public const int Version = 1;
+            public const int Version = 2;
         }
 
         public int EntryCount => _map.Count;
@@ -59,6 +60,7 @@ namespace NTFSHardLinkDedup.Src
 
             return _pathSet.Contains(path.ToString());
         }
+
         public bool TryAddFile(ReadOnlySpan<byte> hash, ReadOnlySpan<char> path, ulong size)
         {
             if (hash.Length != Hash256.Size)
@@ -162,14 +164,14 @@ namespace NTFSHardLinkDedup.Src
                 long hashPayloadLen = Hash256.Size + 8; // hash + size
                 for (int i = 0; i < bucket.Paths.Count; i++)
                 {
-                    int byteCount = Utf8.GetByteCount(bucket.Paths[i].Path);
+                    int byteCount = Unicode.GetByteCount(bucket.Paths[i].Path);
                     if ((uint)byteCount > ushort.MaxValue)
-                        throw new InvalidDataException("Path UTF-8 byte length exceeds ushort.MaxValue.");
+                        throw new InvalidDataException("Path UTF-16 byte length exceeds ushort.MaxValue.");
 
                     hashPayloadLen += 2 + byteCount;
                 }
 
-                hrecPayloadLength += 4 + 8 + hashPayloadLen; // HASH + payloadLen + payload
+                hrecPayloadLength += 4 + 8 + hashPayloadLen; // HASH id + len + payload
             }
 
             long hverChunkLen = 4 + 8 + 4;       // id + len + version(int32)
@@ -213,7 +215,7 @@ namespace NTFSHardLinkDedup.Src
                     long hashPayloadLen = Hash256.Size + 8;
                     for (int i = 0; i < bucket.Paths.Count; i++)
                     {
-                        int byteCount = Utf8.GetByteCount(bucket.Paths[i].Path);
+                        int byteCount = Unicode.GetByteCount(bucket.Paths[i].Path);
                         hashPayloadLen += 2 + byteCount;
                     }
 
@@ -228,7 +230,7 @@ namespace NTFSHardLinkDedup.Src
                     for (int i = 0; i < bucket.Paths.Count; i++)
                     {
                         string path = bucket.Paths[i].Path;
-                        int byteCount = Utf8.GetByteCount(path);
+                        int byteCount = Unicode.GetByteCount(path);
 
                         if (rented.Length < byteCount)
                         {
@@ -236,7 +238,7 @@ namespace NTFSHardLinkDedup.Src
                             rented = ArrayPool<byte>.Shared.Rent(byteCount);
                         }
 
-                        int written = Utf8.GetBytes(path.AsSpan(), rented);
+                        int written = Unicode.GetBytes(path.AsSpan(), rented);
 
                         BinaryPrimitives.WriteUInt16LittleEndian(i32[..2], (ushort)written);
                         stream.Write(i32[..2]);

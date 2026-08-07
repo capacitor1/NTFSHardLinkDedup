@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,12 +14,14 @@ namespace NTFSHardLinkDedup.Src
         string sourcePath,
         HashListSearcher.HashListInfo info,
         HashListSearcher.EntryRecord[] entries,
-        string[] paths,
+        HashListSearcher.PathRef[] paths,
         int[] pathEntryIds,
         FrozenDictionary<Hash256, int> hashToEntryId,
-        string rawPath)
+        string rawPath,
+        byte[] fileBytes)
     {
-        private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
+        // _fileBytes is the single source of all ROS<char> — pinned for lifetime of this searcher
+        private readonly byte[] _fileBytes = fileBytes;
 
         public int MaxResult { get; set; } = 20_000;
 
@@ -33,14 +36,31 @@ namespace NTFSHardLinkDedup.Src
         private static class FormatConstants
         {
             public static ReadOnlySpan<byte> Magic => "HashList"u8;
-            public const int Version = 1;
+            public const int Version = 2;
         }
 
-        public readonly struct HashPathPair(Hash256 hash, string path, ulong size)
+        /// <summary>Internal lightweight reference into _fileBytes for a UTF‑16 path.</summary>
+        public readonly struct PathRef(int byteOffset, int byteLength)
+        {
+            public readonly int ByteOffset = byteOffset;
+            public readonly int ByteLength = byteLength;
+            public ReadOnlySpan<char> GetSpan(byte[] fileBytes) =>
+                MemoryMarshal.Cast<byte, char>(fileBytes.AsSpan(ByteOffset, ByteLength));
+        }
+
+        /// <summary>Zero‑copy hash+path pair; Path is a ROS&lt;char&gt; sliced directly from _fileBytes.</summary>
+        public readonly struct HashPathPair(Hash256 hash, int pathByteOffset, int pathByteLength, ulong size, byte[] fileBytes)
         {
             public readonly Hash256 Hash = hash;
-            public readonly string Path = path;
             public readonly ulong Size = size;
+            private readonly int _pathByteOffset = pathByteOffset;
+            private readonly int _pathByteLength = pathByteLength;
+            private readonly byte[] _fileBytes = fileBytes;
+
+            public ReadOnlySpan<char> Path =>
+                _pathByteLength > 0
+                    ? MemoryMarshal.Cast<byte, char>(_fileBytes.AsSpan(_pathByteOffset, _pathByteLength))
+                    : default;
         }
 
         public readonly struct SearchResult(List<HashPathPair> items, bool exceededMaxResults)
@@ -146,10 +166,12 @@ namespace NTFSHardLinkDedup.Src
                 return new SearchResult(items, false);
 
             bool exceeded = false;
+            byte[] fb = _fileBytes;
 
             for (int pathId = 0; pathId < paths.Length; pathId++)
             {
-                string path = paths[pathId];
+                ref readonly PathRef pr = ref paths[pathId];
+                ReadOnlySpan<char> path = pr.GetSpan(fb);
 
                 if (!MatchesKeywordPattern(path, groups))
                     continue;
@@ -161,12 +183,13 @@ namespace NTFSHardLinkDedup.Src
                 }
 
                 ref readonly EntryRecord entry = ref entries[pathEntryIds[pathId]];
-                items.Add(new HashPathPair(entry.Hash, path, entry.Size));
+                items.Add(new HashPathPair(entry.Hash, pr.ByteOffset, pr.ByteLength, entry.Size, fb));
             }
 
             return new SearchResult(items, exceeded);
         }
 
+        /// <summary>Returns entry paths as strings (small allocation; for heavy‑duty enumeration use HashPathPair via search methods).</summary>
         public bool TryGetEntryById(int entryId, out Hash256 hash, out ulong size, out string[]? paths1)
         {
             if ((uint)entryId >= (uint)entries.Length)
@@ -182,7 +205,9 @@ namespace NTFSHardLinkDedup.Src
             size = rec.Size;
 
             var arr = new string[rec.PathCount];
-            Array.Copy(paths, rec.PathStartIndex, arr, 0, rec.PathCount);
+            byte[] fb = _fileBytes;
+            for (int i = 0; i < rec.PathCount; i++)
+                arr[i] = new string(paths[rec.PathStartIndex + i].GetSpan(fb));
             paths1 = arr;
             return true;
         }
@@ -192,6 +217,7 @@ namespace NTFSHardLinkDedup.Src
             var builder = new HashStorageBuilder(initialCapacity > 0 ? initialCapacity : entries.Length);
 
             Span<byte> hashBytes = stackalloc byte[Hash256.Size];
+            byte[] fb = _fileBytes;
 
             for (int entryId = 0; entryId < entries.Length; entryId++)
             {
@@ -201,16 +227,12 @@ namespace NTFSHardLinkDedup.Src
                 if (entry.Hash == Hash256.DirectoryMarker)
                 {
                     for (int i = 0; i < entry.PathCount; i++)
-                    {
-                        builder.AddDir(paths[entry.PathStartIndex + i].AsSpan());
-                    }
+                        builder.AddDir(paths[entry.PathStartIndex + i].GetSpan(fb));
                 }
                 else
                 {
                     for (int i = 0; i < entry.PathCount; i++)
-                    {
-                        builder.AddFile(hashBytes, paths[entry.PathStartIndex + i].AsSpan(), entry.Size);
-                    }
+                        builder.AddFile(hashBytes, paths[entry.PathStartIndex + i].GetSpan(fb), entry.Size);
                 }
             }
 
@@ -221,6 +243,7 @@ namespace NTFSHardLinkDedup.Src
         {
             var items = new List<HashPathPair>(Math.Min(MaxResult, 256));
             bool exceeded = false;
+            byte[] fb = _fileBytes;
 
             for (int pathId = 0; pathId < paths.Length; pathId++)
             {
@@ -231,7 +254,8 @@ namespace NTFSHardLinkDedup.Src
                 }
 
                 ref readonly EntryRecord entry = ref entries[pathEntryIds[pathId]];
-                items.Add(new HashPathPair(entry.Hash, paths[pathId], entry.Size));
+                ref readonly PathRef pr = ref paths[pathId];
+                items.Add(new HashPathPair(entry.Hash, pr.ByteOffset, pr.ByteLength, entry.Size, fb));
             }
 
             return new SearchResult(items, exceeded);
@@ -241,11 +265,12 @@ namespace NTFSHardLinkDedup.Src
         {
             ref readonly EntryRecord entry = ref entries[entryId];
             var list = new List<HashPathPair>(entry.PathCount);
+            byte[] fb = _fileBytes;
 
             for (int i = 0; i < entry.PathCount; i++)
             {
-                string path = paths[entry.PathStartIndex + i];
-                list.Add(new HashPathPair(entry.Hash, path, entry.Size));
+                ref readonly PathRef pr = ref paths[entry.PathStartIndex + i];
+                list.Add(new HashPathPair(entry.Hash, pr.ByteOffset, pr.ByteLength, entry.Size, fb));
             }
 
             return list;
@@ -272,7 +297,7 @@ namespace NTFSHardLinkDedup.Src
             int fileCount = 0;
 
             var entries = new List<EntryRecord>(1024);
-            var paths = new List<string>(4096);
+            var paths = new List<PathRef>(4096);
             var pathEntryIds = new List<int>(4096);
 
             int pos = 0;
@@ -307,7 +332,8 @@ namespace NTFSHardLinkDedup.Src
                 }
                 else if (chunkId.SequenceEqual(ChunkIds.HREC))
                 {
-                    ParseHrec(chunkPayload, entries, paths, pathEntryIds);
+                    // 16 = magic(8) + dataLength(8);  pos points to HREC chunk payload
+                    ParseHrec(chunkPayload, 16 + pos, entries, paths, pathEntryIds, fileBytes);
                 }
 
                 pos += (int)chunkLen;
@@ -327,14 +353,21 @@ namespace NTFSHardLinkDedup.Src
                 [.. paths],
                 [.. pathEntryIds],
                 hashDict.ToFrozenDictionary(),
-                sourcePath);
+                sourcePath,
+                fileBytes);
         }
 
+        /// <summary>
+        /// Parses HREC chunk. Paths stored as UTF‑16 LE; stored as byte‑offset/length pairs
+        /// (PathRef) so ROS&lt;char&gt; can be reconstructed zero‑copy from fileBytes on demand.
+        /// </summary>
         private static void ParseHrec(
             ReadOnlySpan<byte> hrecPayload,
+            int hrecPayloadAbsoluteOffset,
             List<EntryRecord> entries,
-            List<string> paths,
-            List<int> pathEntryIds)
+            List<PathRef> paths,
+            List<int> pathEntryIds,
+            byte[] fileBytes)
         {
             int pos = 0;
 
@@ -367,17 +400,18 @@ namespace NTFSHardLinkDedup.Src
                     if (payload.Length - inner < 2)
                         throw new InvalidDataException("Broken path LV.");
 
-                    ushort pathLen = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(inner, 2));
+                    ushort pathByteLen = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(inner, 2));
                     inner += 2;
 
-                    if (payload.Length - inner < pathLen)
+                    if (payload.Length - inner < pathByteLen)
                         throw new InvalidDataException("Broken path payload.");
 
-                    string path = Utf8.GetString(payload.Slice(inner, pathLen));
-                    paths.Add(path);
+                    // Store byte offset (absolute in fileBytes) + byte length for zero‑copy ROS<char> later
+                    int absOffset = hrecPayloadAbsoluteOffset + pos + inner;
+                    paths.Add(new PathRef(absOffset, pathByteLen));
                     pathEntryIds.Add(entries.Count);
 
-                    inner += pathLen;
+                    inner += pathByteLen;
                     pathCount++;
                 }
 
@@ -534,7 +568,7 @@ namespace NTFSHardLinkDedup.Src
             return result;
         }
 
-        private static bool MatchesKeywordPattern(string path, List<List<string>> groups)
+        private static bool MatchesKeywordPattern(ReadOnlySpan<char> path, List<List<string>> groups)
         {
             for (int g = 0; g < groups.Count; g++)
             {
@@ -543,7 +577,7 @@ namespace NTFSHardLinkDedup.Src
 
                 for (int t = 0; t < andTerms.Count; t++)
                 {
-                    if (path.IndexOf(andTerms[t], StringComparison.Ordinal) < 0)
+                    if (path.IndexOf(andTerms[t].AsSpan(), StringComparison.Ordinal) < 0)
                     {
                         andMatched = false;
                         break;
