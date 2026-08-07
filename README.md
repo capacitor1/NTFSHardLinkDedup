@@ -15,7 +15,7 @@ A hard link file deduplication tool for NTFS file systems, saving a significant 
 ***
 
 > [!NOTE]  
-> 此项目的大多数代码由ChatGPT编写、后期人工检查合并。
+> 此项目的大多数代码由ChatGPT和DeepSeek-v4~~大肥鱼~~编写、后期人工检查合并。
 
 > [!NOTE]  
 > Most of the code for this project was written by ChatGPT and then manually reviewed and merged later.
