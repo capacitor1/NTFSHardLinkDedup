@@ -415,10 +415,21 @@ namespace NTFSHardLinkDedup
                     ioc.Dispose();
                 });
                 HashSet<string> skippedinsha256 = new HashSet<string>();
+                string tmp = M_P_SavePath.Text + ".tmp";
+                string tmp1 = M_P_SavePath.Text + ".tmp1";//del
                 if (!ismftmthd)
                 {
                     foreach (var entry in R_norm)
                     {
+                        //check auto save
+                        if (calced % 10240 == 1)
+                        {
+                            M_S_HLF.Text = "Writing Temp...";
+                            if(File.Exists(tmp)) File.Move(tmp,tmp1);
+                            await Task.Run(() => hashStorageBuilder.WriteToFile(tmp));
+                            if(File.Exists(tmp1)) File.Delete(tmp1);
+                            M_S_HLF.Text = $"Written Temp File (+{calced})";
+                        }
                         if (hashStorageBuilder.ContainsPath(entry.Path))
                         {
                             //exists
@@ -462,6 +473,15 @@ namespace NTFSHardLinkDedup
                 {
                     foreach (var entry in R_mft.Entries)
                     {
+                        //check auto save
+                        if (calced % 10240 == 1)
+                        {
+                            M_S_HLF.Text = "Writing Temp...";
+                            if(File.Exists(tmp)) File.Move(tmp,tmp1);
+                            await Task.Run(() => hashStorageBuilder.WriteToFile(tmp));
+                            if(File.Exists(tmp1)) File.Delete(tmp1);
+                            M_S_HLF.Text = $"Written Temp File (+{calced})";
+                        }
                         if (hashStorageBuilder.ContainsPath(entry.Path))
                         {
                             //exists
@@ -536,6 +556,8 @@ namespace NTFSHardLinkDedup
                 M_S_Stage.Text = "Writing HashList...";
                 M_S_HLF.Text = "Processing...";
                 await Task.Run(() => hashStorageBuilder.WriteToFile(M_P_SavePath.Text));
+                if(File.Exists(tmp)) File.Delete(tmp);
+                if(File.Exists(tmp1)) File.Delete(tmp1);
                 M_S_HLF.Text = "Done!";
                 #endregion
 
