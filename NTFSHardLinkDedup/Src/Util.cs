@@ -1,49 +1,60 @@
-﻿using System;
-using System.Collections.Generic;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Principal;
-using System.Text;
 
 namespace NTFSHardLinkDedup.Src
 {
-    internal class Util
+    internal static class Util
     {
+        private static readonly string[] SiSuffixes = ["B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB"];
+        private static readonly string[] IecSuffixes = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "ZiB"];
+
         public static bool IsRunAsAdministrator()
         {
-            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
-            {
-                WindowsPrincipal principal = new WindowsPrincipal(identity);
-                return principal.IsInRole(WindowsBuiltInRole.Administrator);
-            }
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            WindowsPrincipal principal = new(identity);
+            return principal.IsInRole(WindowsBuiltInRole.Administrator);
         }
-        public static void RestartAsAdministrator()
+
+        /// <summary>
+        /// 以管理员身份重启当前程序。返回 false 表示启动失败（例如用户取消 UAC）。
+        /// </summary>
+        /// <param name="rootPath">可选的根路径，重启后自动填入，避免用户重新输入。</param>
+        public static bool RestartAsAdministrator(string? rootPath = null)
         {
             try
             {
-                string exePath = Environment.ProcessPath!;
-
-                string[] args = Environment.GetCommandLineArgs().Skip(1).ToArray();
-                string arguments = string.Join(" ", args.Select(a => $"\"{a}\""));
+                string? exePath = Environment.ProcessPath;
+                if (string.IsNullOrWhiteSpace(exePath))
+                    return false;
 
                 var psi = new ProcessStartInfo
                 {
                     FileName = exePath,
-                    Arguments = arguments,
                     UseShellExecute = true,
                     Verb = "runas"
                 };
 
-                Process.Start(psi);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine("Runas admin error: " + ex.Message);
-            }
+                foreach (string arg in Environment.GetCommandLineArgs().Skip(1))
+                    psi.ArgumentList.Add(arg);
 
-            Environment.Exit(0);
+                if (!string.IsNullOrWhiteSpace(rootPath))
+                {
+                    psi.ArgumentList.Add("--root");
+                    psi.ArgumentList.Add(rootPath);
+                }
+
+                Process.Start(psi);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
+
         public static bool TryParseSha256(string? input, out byte[] bytes)
         {
             bytes = Array.Empty<byte>();
@@ -63,22 +74,26 @@ namespace NTFSHardLinkDedup.Src
         }
 
         /// <summary>
-        /// 将字节/秒转换为固定单位 MB/s 的字符串。
-        /// 例如：15728640 -> "15.00 MB/s"
+        /// 将字节/秒转换为固定单位 MiB/s 的字符串。
         /// </summary>
         public static string ToMBpsString(long bytesPerSecond)
         {
-            double mbps = bytesPerSecond / 1024d / 1024d;
-            return $"{mbps:F2} MB/s";
+            double mibps = bytesPerSecond / 1024d / 1024d;
+            return $"{mibps:F2} MiB/s";
         }
-        public static string FormatBytes(decimal bytes,bool isIEC = false)
+
+        public static string FormatBytes(decimal bytes, bool isIEC = false)
         {
-            string[] suffixes = isIEC ? ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB","ZiB"] : ["B", "KB", "MB", "GB", "TB", "PB", "EB","ZB"];
-            int i;
-            for (i = 0; i < suffixes.Length && bytes >= (isIEC ? 1024 : 1000); i++)
+            string[] suffixes = isIEC ? IecSuffixes : SiSuffixes;
+            decimal unit = isIEC ? 1024m : 1000m;
+            int i = 0;
+
+            while (i < suffixes.Length - 1 && bytes >= unit)
             {
-                bytes /= (isIEC ? 1024 : 1000);
+                bytes /= unit;
+                i++;
             }
+
             return $"{bytes:F3} {suffixes[i]}";
         }
 
@@ -87,25 +102,30 @@ namespace NTFSHardLinkDedup.Src
             if (bytes == 0)
                 return "0 KB";
 
-            ulong kb = (bytes + 1023) / 1024; // 向上取整
+            ulong kb = (bytes + 1023) / 1024;
             return $"{kb:N0} KB";
         }
-        public static void EnsureNormalForReplace(string path)
+
+        /// <summary>
+        /// 清除会阻止删除/替换的属性。protectSystem 为 true 时拒绝处理 SYSTEM 属性文件。
+        /// </summary>
+        public static void EnsureNormalForReplace(string path, bool protectSystem = true)
         {
             FileAttributes attrs = File.GetAttributes(path);
 
-            if ((attrs & FileAttributes.System) != 0)
-            {
-                throw new IOException("PROTECTED Src because has SYSTEM attr.");
-            }
+            if ((attrs & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Refusing to modify a reparse point (symbolic link/junction).");
+
+            if (protectSystem && (attrs & FileAttributes.System) != 0)
+                throw new IOException("Refusing to modify a file with the SYSTEM attribute.");
 
             FileAttributes newAttrs = attrs;
 
-            if ((newAttrs & FileAttributes.ReadOnly) != 0)
-                newAttrs &= ~FileAttributes.ReadOnly;
+            newAttrs &= ~FileAttributes.ReadOnly;
+            newAttrs &= ~FileAttributes.Hidden;
 
-            if ((newAttrs & FileAttributes.Hidden) != 0)
-                newAttrs &= ~FileAttributes.Hidden;
+            if (!protectSystem)
+                newAttrs &= ~FileAttributes.System;
 
             if (newAttrs != attrs)
                 File.SetAttributes(path, newAttrs);

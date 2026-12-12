@@ -1,4 +1,4 @@
-﻿using Microsoft.Win32;
+using Microsoft.Win32;
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -12,30 +12,100 @@ namespace NTFSHardLinkDedup.Src
         private const string ProgId = "NTFSHardLinkDedup.HashListFormat";
         private const string Description = "HashList Format";
 
-        internal static void RegisterFileAssociation()
+        /// <summary>
+        /// 仅当 .hlf 和本程序 ProgId 都完全未注册过时，才自动注册一次。
+        /// </summary>
+        internal static void RegisterOnStartupIfUnregistered()
         {
-            string exePath = Environment.ProcessPath
-                             ?? Process.GetCurrentProcess().MainModule?.FileName
-                             ?? throw new InvalidOperationException("Cannot get current process path.");
+            try
+            {
+                string? exePath = GetExecutablePath();
+                if (exePath is null)
+                    return;
 
-            if (!File.Exists(exePath))
-                return;
+                using RegistryKey classesRoot = Registry.CurrentUser.CreateSubKey(@"Software\Classes");
+                if (classesRoot is null)
+                    return;
 
+                using RegistryKey? extKey = classesRoot.OpenSubKey(Extension);
+                using RegistryKey? progIdKey = classesRoot.OpenSubKey(ProgId);
+                string? currentProgId = extKey?.GetValue("")?.ToString();
+
+                bool completelyUnregistered =
+                    string.IsNullOrWhiteSpace(currentProgId) &&
+                    progIdKey is null;
+
+                if (!completelyUnregistered)
+                    return;
+
+                RegisterCore(classesRoot, exePath, forceRebuild: false);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("File association auto-registration failed: " + ex);
+            }
+        }
+
+        /// <summary>
+        /// 手动注册/修复 .hlf 关联。返回 false 表示失败。
+        /// </summary>
+        internal static bool RegisterFileAssociation()
+        {
+            try
+            {
+                string? exePath = GetExecutablePath();
+                if (exePath is null)
+                    return false;
+
+                using RegistryKey classesRoot = Registry.CurrentUser.CreateSubKey(@"Software\Classes");
+                if (classesRoot is null)
+                    return false;
+
+                RegisterCore(classesRoot, exePath, forceRebuild: true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("File association registration failed: " + ex);
+                return false;
+            }
+        }
+
+        private static string? GetExecutablePath()
+        {
+            string? exePath = Environment.ProcessPath
+                              ?? Process.GetCurrentProcess().MainModule?.FileName;
+
+            if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+                return null;
+
+            return exePath;
+        }
+
+        private static void RegisterCore(RegistryKey classesRoot, string exePath, bool forceRebuild)
+        {
             string expectedCommand = $"\"{exePath}\" \"%1\"";
             string expectedIcon = $"{exePath},0";
 
-            using RegistryKey classesRoot = Registry.CurrentUser.CreateSubKey(@"Software\Classes");
-            if (classesRoot == null)
-                return;
-
             bool changed = false;
+            bool rebuild = forceRebuild;
 
-            string? currentProgId = ReadDefault(classesRoot.OpenSubKey(Extension));
-            string? currentDescription = ReadDefault(classesRoot.OpenSubKey(ProgId));
-            string? currentCommand = ReadDefault(classesRoot.OpenSubKey($@"{ProgId}\shell\open\command"));
-            string? currentIcon = ReadDefault(classesRoot.OpenSubKey($@"{ProgId}\DefaultIcon"));
+            string? currentProgId;
+            string? currentDescription;
+            string? currentCommand;
+            string? currentIcon;
 
-            bool rebuild = false;
+            using (RegistryKey? extKey = classesRoot.OpenSubKey(Extension))
+                currentProgId = extKey?.GetValue("")?.ToString();
+
+            using (RegistryKey? progKey = classesRoot.OpenSubKey(ProgId))
+                currentDescription = progKey?.GetValue("")?.ToString();
+
+            using (RegistryKey? cmdKey = classesRoot.OpenSubKey($@"{ProgId}\shell\open\command"))
+                currentCommand = cmdKey?.GetValue("")?.ToString();
+
+            using (RegistryKey? iconKey = classesRoot.OpenSubKey($@"{ProgId}\DefaultIcon"))
+                currentIcon = iconKey?.GetValue("")?.ToString();
 
             if (!string.Equals(currentProgId, ProgId, StringComparison.Ordinal))
             {
@@ -58,10 +128,7 @@ namespace NTFSHardLinkDedup.Src
                 changed |= TryDelete(classesRoot, ProgId);
 
                 using (RegistryKey? extKey = classesRoot.CreateSubKey(Extension))
-                {
                     extKey?.SetValue("", ProgId);
-                    changed = true;
-                }
 
                 using (RegistryKey? progKey = classesRoot.CreateSubKey(ProgId))
                 {
@@ -72,9 +139,9 @@ namespace NTFSHardLinkDedup.Src
 
                     using (RegistryKey? cmdKey = progKey?.CreateSubKey(@"shell\open\command"))
                         cmdKey?.SetValue("", expectedCommand);
-
-                    changed = true;
                 }
+
+                changed = true;
             }
             else
             {
@@ -101,20 +168,19 @@ namespace NTFSHardLinkDedup.Src
             }
 
             if (changed)
-            {
                 NotifyShell();
-            }
-        }
-
-        private static string? ReadDefault(RegistryKey? key)
-        {
-            return key?.GetValue("")?.ToString();
         }
 
         private static bool TryDelete(RegistryKey parent, string subKey)
         {
             try
             {
+                using (RegistryKey? key = parent.OpenSubKey(subKey))
+                {
+                    if (key is null)
+                        return false;
+                }
+
                 parent.DeleteSubKeyTree(subKey, false);
                 return true;
             }

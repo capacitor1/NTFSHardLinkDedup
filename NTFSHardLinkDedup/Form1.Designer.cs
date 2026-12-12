@@ -1,4 +1,4 @@
-﻿namespace NTFSHardLinkDedup
+namespace NTFSHardLinkDedup
 {
     partial class Form1
     {
@@ -35,8 +35,10 @@
             operationsToolStripMenuItem = new ToolStripMenuItem();
             runAsAdministratorToolStripMenuItem = new ToolStripMenuItem();
             toolStripSeparator2 = new ToolStripSeparator();
+            UI_ProtectSystemFiles = new ToolStripMenuItem();
             UI_IsIEC = new ToolStripMenuItem();
             UI_ViewKBOnly = new ToolStripMenuItem();
+            registerFileAssociationToolStripMenuItem = new ToolStripMenuItem();
             TabCtrl = new TabControl();
             Page_Make = new TabPage();
             groupBox3 = new GroupBox();
@@ -81,8 +83,7 @@
             T_CopySize = new ToolStripMenuItem();
             T_CopySizeRaw = new ToolStripMenuItem();
             V_S = new GroupBox();
-            V_S_Max = new NumericUpDown();
-            label14 = new Label();
+            V_S_Mode = new Button();
             V_S_Search = new Button();
             V_S_Keywords = new TextBox();
             button1 = new Button();
@@ -99,7 +100,6 @@
             Page_View.SuspendLayout();
             contextMenuStrip1.SuspendLayout();
             V_S.SuspendLayout();
-            ((System.ComponentModel.ISupportInitialize)V_S_Max).BeginInit();
             SuspendLayout();
             // 
             // menuStrip1
@@ -127,7 +127,7 @@
             // 
             // operationsToolStripMenuItem
             // 
-            operationsToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { runAsAdministratorToolStripMenuItem, toolStripSeparator2, UI_IsIEC, UI_ViewKBOnly });
+            operationsToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { runAsAdministratorToolStripMenuItem, toolStripSeparator2, UI_ProtectSystemFiles, UI_IsIEC, UI_ViewKBOnly, registerFileAssociationToolStripMenuItem });
             operationsToolStripMenuItem.Name = "operationsToolStripMenuItem";
             operationsToolStripMenuItem.Size = new Size(85, 21);
             operationsToolStripMenuItem.Text = "Operations";
@@ -143,6 +143,17 @@
             // 
             toolStripSeparator2.Name = "toolStripSeparator2";
             toolStripSeparator2.Size = new Size(205, 6);
+            // 
+            // UI_ProtectSystemFiles
+            // 
+            UI_ProtectSystemFiles.Checked = true;
+            UI_ProtectSystemFiles.CheckOnClick = true;
+            UI_ProtectSystemFiles.CheckState = CheckState.Checked;
+            UI_ProtectSystemFiles.Name = "UI_ProtectSystemFiles";
+            UI_ProtectSystemFiles.Size = new Size(208, 22);
+            UI_ProtectSystemFiles.Text = "Protect system files (recommended)";
+            UI_ProtectSystemFiles.ToolTipText = "When unchecked, SYSTEM attribute is also cleared before replacing a file.";
+            UI_ProtectSystemFiles.Click += UI_ProtectSystemFiles_Click;
             // 
             // UI_IsIEC
             // 
@@ -165,6 +176,13 @@
             UI_ViewKBOnly.Text = "Use KB/KiB in view tab";
             UI_ViewKBOnly.ToolTipText = "Use KB/KiB unit only to adapt to the Windows native file size display.";
             UI_ViewKBOnly.Click += UI_ViewKBOnly_Click;
+            // 
+            // registerFileAssociationToolStripMenuItem
+            // 
+            registerFileAssociationToolStripMenuItem.Name = "registerFileAssociationToolStripMenuItem";
+            registerFileAssociationToolStripMenuItem.Size = new Size(208, 22);
+            registerFileAssociationToolStripMenuItem.Text = "Register .hlf association";
+            registerFileAssociationToolStripMenuItem.Click += registerFileAssociationToolStripMenuItem_Click;
             // 
             // TabCtrl
             // 
@@ -590,8 +608,7 @@
             // V_S
             // 
             V_S.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            V_S.Controls.Add(V_S_Max);
-            V_S.Controls.Add(label14);
+            V_S.Controls.Add(V_S_Mode);
             V_S.Controls.Add(V_S_Search);
             V_S.Controls.Add(V_S_Keywords);
             V_S.Location = new Point(6, 60);
@@ -601,26 +618,16 @@
             V_S.TabStop = false;
             V_S.Text = "Searching options";
             // 
-            // V_S_Max
+            // V_S_Mode
             // 
-            V_S_Max.Increment = new decimal(new int[] { 10, 0, 0, 0 });
-            V_S_Max.Location = new Point(94, 51);
-            V_S_Max.Maximum = new decimal(new int[] { Int32.MaxValue, 0, 0, 0 });
-            V_S_Max.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
-            V_S_Max.Name = "V_S_Max";
-            V_S_Max.Size = new Size(120, 23);
-            V_S_Max.TabIndex = 3;
-            V_S_Max.Value = new decimal(new int[] { 20000, 0, 0, 0 });
-            V_S_Max.ValueChanged += V_S_Max_ValueChanged;
-            // 
-            // label14
-            // 
-            label14.AutoSize = true;
-            label14.Location = new Point(6, 54);
-            label14.Name = "label14";
-            label14.Size = new Size(82, 17);
-            label14.TabIndex = 2;
-            label14.Text = "Max results: ";
+            V_S_Mode.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            V_S_Mode.Location = new Point(908, 22);
+            V_S_Mode.Name = "V_S_Mode";
+            V_S_Mode.Size = new Size(30, 23);
+            V_S_Mode.TabIndex = 4;
+            V_S_Mode.Text = "C";
+            V_S_Mode.UseVisualStyleBackColor = true;
+            V_S_Mode.Click += V_S_Mode_Click;
             // 
             // V_S_Search
             // 
@@ -639,8 +646,8 @@
             V_S_Keywords.Location = new Point(6, 22);
             V_S_Keywords.MaxLength = 65536;
             V_S_Keywords.Name = "V_S_Keywords";
-            V_S_Keywords.PlaceholderText = "Input keywords(AND: space,OR: |,Wholematch: \"...\") . (pattern: H| + Sha256 to search sha256, * to show all) ";
-            V_S_Keywords.Size = new Size(932, 23);
+            V_S_Keywords.PlaceholderText = "text | term  (AND: space, OR: |, group: parentheses, quote: \"...\"); fields: size:>=56, path:\"...\", name:\"...\", hash:..., type:file or type:dir; mode C/*/R";
+            V_S_Keywords.Size = new Size(896, 23);
             V_S_Keywords.TabIndex = 0;
             V_S_Keywords.KeyDown += V_S_Keywords_KeyDown;
             // 
@@ -663,7 +670,7 @@
             V_S_HLFPath.PlaceholderText = "Select or input the path of hash list (*.hlf).";
             V_S_HLFPath.Size = new Size(773, 23);
             V_S_HLFPath.TabIndex = 7;
-            V_S_HLFPath.TextChanged += V_S_HLFPath_TextChanged;
+            V_S_HLFPath.KeyDown += V_S_HLFPath_KeyDown;
             // 
             // label13
             // 
@@ -719,7 +726,6 @@
             contextMenuStrip1.ResumeLayout(false);
             V_S.ResumeLayout(false);
             V_S.PerformLayout();
-            ((System.ComponentModel.ISupportInitialize)V_S_Max).EndInit();
             ResumeLayout(false);
             PerformLayout();
         }
@@ -761,10 +767,9 @@
         private TextBox V_S_HLFPath;
         private Label label13;
         private GroupBox V_S;
+        private Button V_S_Mode;
         private Button V_S_Search;
         private TextBox V_S_Keywords;
-        private NumericUpDown V_S_Max;
-        private Label label14;
         private ListView V_S_Result;
         private Label V_ResultsC;
         private ColumnHeader columnHeader1;
@@ -785,7 +790,9 @@
         private ToolStripMenuItem T_CopySizeRaw;
         private Label label5;
         private ToolStripSeparator toolStripSeparator2;
+        private ToolStripMenuItem UI_ProtectSystemFiles;
         private ToolStripMenuItem UI_IsIEC;
         private ToolStripMenuItem UI_ViewKBOnly;
+        private ToolStripMenuItem registerFileAssociationToolStripMenuItem;
     }
 }

@@ -1,13 +1,13 @@
-﻿using System;
+using System;
 using System.Buffers.Binary;
-using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 namespace NTFSHardLinkDedup.Src
 {
     /// <summary>
-    /// 256-bit hash value stored as 4 big-endian UInt64.
-    /// Bytes in memory are in big-endian (network) order, safe for direct memory read.
+    /// 256 位哈希值，逻辑上按大端字节序解释为 4 个 UInt64。
+    /// 注意：字段在内存中的布局取决于 CPU 字节序，不能直接按字节比较；
+    /// 需要字节形式时请使用 <see cref="CopyTo"/>。
     /// </summary>
     public readonly struct Hash256 : IEquatable<Hash256>, IComparable<Hash256>
     {
@@ -23,7 +23,7 @@ namespace NTFSHardLinkDedup.Src
         {
             if (src.Length != Size)
                 throw new ArgumentException("SHA256 hash must be exactly 32 bytes.", nameof(src));
-            // Read as big-endian: byte[0] becomes the most significant byte of _a
+
             _a = BinaryPrimitives.ReadUInt64BigEndian(src);
             _b = BinaryPrimitives.ReadUInt64BigEndian(src[8..]);
             _c = BinaryPrimitives.ReadUInt64BigEndian(src[16..]);
@@ -33,12 +33,12 @@ namespace NTFSHardLinkDedup.Src
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private Hash256(ulong a, ulong b, ulong c, ulong d) => (_a, _b, _c, _d) = (a, b, c, d);
 
-        /// <summary>Writes the 32 hash bytes in big-endian order to <paramref name="dst"/>.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void CopyTo(Span<byte> dst)
         {
             if (dst.Length < Size)
                 throw new ArgumentException($"Destination must be at least {Size} bytes.", nameof(dst));
+
             BinaryPrimitives.WriteUInt64BigEndian(dst, _a);
             BinaryPrimitives.WriteUInt64BigEndian(dst[8..], _b);
             BinaryPrimitives.WriteUInt64BigEndian(dst[16..], _c);
@@ -51,15 +51,19 @@ namespace NTFSHardLinkDedup.Src
 
         public override bool Equals(object? obj) => obj is Hash256 other && Equals(other);
 
-        public override int GetHashCode() => HashCode.Combine(_a, _b, _c, _d);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public override int GetHashCode()
+        {
+            ulong h = _a;
+            h ^= _b + 0x9E3779B97F4A7C15UL + (h << 6) + (h >> 2);
+            h ^= _c + 0x9E3779B97F4A7C15UL + (h << 6) + (h >> 2);
+            h ^= _d + 0x9E3779B97F4A7C15UL + (h << 6) + (h >> 2);
+            return (int)(h ^ (h >> 32));
+        }
 
         public static bool operator ==(Hash256 left, Hash256 right) => left.Equals(right);
         public static bool operator !=(Hash256 left, Hash256 right) => !left.Equals(right);
 
-        /// <summary>
-        /// Lexicographic comparison in big-endian byte order.
-        /// Higher bytes dominate — matches the natural ordering of SHA256 hex strings.
-        /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int CompareTo(Hash256 other)
         {

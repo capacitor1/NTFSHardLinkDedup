@@ -1,135 +1,92 @@
-﻿using System;
+using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace NTFSHardLinkDedup.Src
 {
     public sealed class HashStorageBuilder(int capacity = 0)
     {
-        // UTF‑16 LE (no BOM) — matches .NET internal char layout for zero‑copy reinterpretation on read
-        private static readonly UnicodeEncoding Unicode = new UnicodeEncoding(false, false);
-
         private readonly Dictionary<Hash256, EntryBucket> _map = capacity > 0
-                ? new Dictionary<Hash256, EntryBucket>(capacity)
-                : new Dictionary<Hash256, EntryBucket>();
+            ? new Dictionary<Hash256, EntryBucket>(capacity)
+            : new Dictionary<Hash256, EntryBucket>();
+
         private readonly HashSet<string> _pathSet = capacity > 0
-                ? new HashSet<string>(capacity, StringComparer.Ordinal)
-                : new HashSet<string>(StringComparer.Ordinal);
+            ? new HashSet<string>(capacity, StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        private readonly struct PathItem(string path)
+        private sealed class EntryBucket(ulong size, int capacity)
         {
-            public readonly string Path = path;
+            public ulong Size = size;
+            public readonly List<string> Paths = new(capacity);
+        }public int EntryCount => _map.Count;
+
+        public bool ContainsPath(string path)
+        {
+            return !string.IsNullOrEmpty(path) && _pathSet.Contains(path);
         }
 
-        private sealed class EntryBucket
-        {
-            public ulong Size;
-            public readonly List<PathItem> Paths;
-
-            public EntryBucket(ulong size, int capacity)
-            {
-                Size = size;
-                Paths = new List<PathItem>(capacity);
-            }
-        }
-
-        private static class ChunkIds
-        {
-            public static ReadOnlySpan<byte> HVER => "HVER"u8;
-            public static ReadOnlySpan<byte> HCNT => "HCNT"u8;
-            public static ReadOnlySpan<byte> HREC => "HREC"u8;
-            public static ReadOnlySpan<byte> HASH => "HASH"u8;
-        }
-
-        private static class FormatConstants
-        {
-            public static ReadOnlySpan<byte> Magic => "HashList"u8;
-            public const int Version = 2;
-        }
-
-        public int EntryCount => _map.Count;
-
-        public bool ContainsPath(ReadOnlySpan<char> path)
-        {
-            if (path.IsEmpty)
-                return false;
-
-            return _pathSet.Contains(path.ToString());
-        }
-
-        public bool TryAddFile(ReadOnlySpan<byte> hash, ReadOnlySpan<char> path, ulong size)
+        public bool TryAddFile(ReadOnlySpan<byte> hash, string path, ulong size)
         {
             if (hash.Length != Hash256.Size)
                 throw new ArgumentException("SHA256 hash must be exactly 32 bytes.", nameof(hash));
-            if (path.IsEmpty)
+            if (string.IsNullOrEmpty(path))
                 throw new ArgumentException("Path cannot be empty.", nameof(path));
 
-            string copiedPath = new string(path);
-
-            if (!_pathSet.Add(copiedPath))
+            if (!_pathSet.Add(path))
                 return false;
 
             var key = new Hash256(hash);
 
-            if (!_map.TryGetValue(key, out var bucket))
+            if (!_map.TryGetValue(key, out EntryBucket? bucket))
             {
                 bucket = new EntryBucket(size, 4);
                 _map.Add(key, bucket);
             }
-            else
+            else if (bucket.Size != size)
             {
-                if (bucket.Size != size)
-                    throw new InvalidDataException("Files with the same hash must have the same size.");
+                _pathSet.Remove(path);
+                throw new InvalidDataException("Files with the same hash must have the same size.");
             }
 
-            bucket.Paths.Add(new PathItem(copiedPath));
+            bucket.Paths.Add(path);
             return true;
         }
 
-        public void AddFile(ReadOnlyMemory<byte> hash, ReadOnlySpan<char> path, ulong size)
-            => TryAddFile(hash.Span, path, size);
-
-        public void AddFile(ReadOnlySpan<byte> hash, ReadOnlySpan<char> path, ulong size)
+        public void AddFile(ReadOnlySpan<byte> hash, string path, ulong size)
             => TryAddFile(hash, path, size);
 
-        public bool TryAddDir(ReadOnlySpan<char> path)
+        public bool TryAddDir(string path)
         {
-            if (path.IsEmpty)
+            if (string.IsNullOrEmpty(path))
                 throw new ArgumentException("Path cannot be empty.", nameof(path));
 
-            string copiedPath = new string(path);
-
-            if (!_pathSet.Add(copiedPath))
+            if (!_pathSet.Add(path))
                 return false;
 
-            if (!_map.TryGetValue(Hash256.DirectoryMarker, out var bucket))
+            if (!_map.TryGetValue(Hash256.DirectoryMarker, out EntryBucket? bucket))
             {
                 bucket = new EntryBucket(0UL, 16);
                 _map.Add(Hash256.DirectoryMarker, bucket);
             }
 
-            bucket.Paths.Add(new PathItem(copiedPath));
+            bucket.Paths.Add(path);
             return true;
         }
 
-        public void AddDir(ReadOnlySpan<char> path)
+        public void AddDir(string path)
             => TryAddDir(path);
 
         internal IEnumerable<KeyValuePair<Hash256, (ulong Size, IReadOnlyList<string> Paths)>> EnumerateEntries()
         {
-            foreach (var kv in _map)
-            {
-                var list = new List<string>(kv.Value.Paths.Count);
-                for (int i = 0; i < kv.Value.Paths.Count; i++)
-                    list.Add(kv.Value.Paths[i].Path);
-
+            foreach (KeyValuePair<Hash256, EntryBucket> kv in _map)
                 yield return new KeyValuePair<Hash256, (ulong Size, IReadOnlyList<string> Paths)>(
-                    kv.Key, (kv.Value.Size, list));
-            }
+                    kv.Key,
+                    (kv.Value.Size, kv.Value.Paths));
         }
 
         public void WriteToFile(string filePath, int bufferSize = 1 << 20)
@@ -145,81 +102,112 @@ namespace NTFSHardLinkDedup.Src
             WriteTo(fs);
         }
 
+        /// <summary>
+        /// 先写同目录临时文件，再原子替换目标文件；用于最终 HashList 写入。
+        /// </summary>
+        public void WriteToFileAtomic(string filePath, int bufferSize = 1 << 20)
+        {
+            string tempPath = filePath + ".new";
+
+            try
+            {
+                WriteToFile(tempPath, bufferSize);
+
+                if (File.Exists(filePath))
+                {
+                    try
+                    {
+                        File.Replace(tempPath, filePath, null, ignoreMetadataErrors: true);
+                    }
+                    catch (FileNotFoundException)
+                    {
+                        File.Move(tempPath, filePath, overwrite: true);
+                    }
+                    catch (PlatformNotSupportedException)
+                    {
+                        File.Move(tempPath, filePath, overwrite: true);
+                    }
+                }
+                else
+                {
+                    File.Move(tempPath, filePath);
+                }
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                {
+                    try { File.Delete(tempPath); } catch { }
+                }
+            }
+        }
+
         public void WriteTo(Stream stream)
         {
             if (stream is null) throw new ArgumentNullException(nameof(stream));
 
             int hashCount = 0;
             int fileCount = 0;
-
             long hrecPayloadLength = 0;
 
-            foreach (var kv in _map)
+            foreach (KeyValuePair<Hash256, EntryBucket> kv in _map)
             {
-                var bucket = kv.Value;
+                EntryBucket bucket = kv.Value;
                 hashCount++;
-
                 fileCount += bucket.Paths.Count;
 
-                long hashPayloadLen = Hash256.Size + 8; // hash + size
+                long hashPayloadLen = Hash256.Size + 8;
                 for (int i = 0; i < bucket.Paths.Count; i++)
                 {
-                    int byteCount = Unicode.GetByteCount(bucket.Paths[i].Path);
+                    int byteCount = bucket.Paths[i].Length * sizeof(char);
                     if ((uint)byteCount > ushort.MaxValue)
                         throw new InvalidDataException("Path UTF-16 byte length exceeds ushort.MaxValue.");
 
                     hashPayloadLen += 2 + byteCount;
                 }
 
-                hrecPayloadLength += 4 + 8 + hashPayloadLen; // HASH id + len + payload
+                hrecPayloadLength += 12 + hashPayloadLen;
             }
 
-            long hverChunkLen = 4 + 8 + 4;       // id + len + version(int32)
-            long hcntChunkLen = 4 + 8 + 8;       // id + len + hashCount(int32)+fileCount(int32)
-            long hrecChunkLen = 4 + 8 + hrecPayloadLength;
-
+            long hverChunkLen = 12 + 4;
+            long hcntChunkLen = 12 + 8;
+            long hrecChunkLen = 12 + hrecPayloadLength;
             long dataLength = hverChunkLen + hcntChunkLen + hrecChunkLen;
 
             Span<byte> i32 = stackalloc byte[4];
             Span<byte> i64 = stackalloc byte[8];
             Span<byte> hashBuf = stackalloc byte[Hash256.Size];
 
-            stream.Write(FormatConstants.Magic);
+            stream.Write(HlfFormat.Magic);
             BinaryPrimitives.WriteInt64LittleEndian(i64, dataLength);
             stream.Write(i64);
 
-            // HVER
-            WriteChunkHeader(stream, ChunkIds.HVER, 4);
-            BinaryPrimitives.WriteInt32LittleEndian(i32, FormatConstants.Version);
+            WriteChunkHeader(stream, HlfFormat.Hver, 4);
+            BinaryPrimitives.WriteInt32LittleEndian(i32, HlfFormat.Version);
             stream.Write(i32);
 
-            // HCNT
-            WriteChunkHeader(stream, ChunkIds.HCNT, 8);
+            WriteChunkHeader(stream, HlfFormat.Hcnt, 8);
             BinaryPrimitives.WriteInt32LittleEndian(i32, hashCount);
             stream.Write(i32);
             BinaryPrimitives.WriteInt32LittleEndian(i32, fileCount);
             stream.Write(i32);
 
-            // HREC
-            WriteChunkHeader(stream, ChunkIds.HREC, hrecPayloadLength);
+            WriteChunkHeader(stream, HlfFormat.Hrec, hrecPayloadLength);
 
             byte[] rented = ArrayPool<byte>.Shared.Rent(4096);
 
             try
             {
-                foreach (var kv in _map)
+                foreach (KeyValuePair<Hash256, EntryBucket> kv in _map)
                 {
                     Hash256 hash = kv.Key;
                     EntryBucket bucket = kv.Value;
 
                     long hashPayloadLen = Hash256.Size + 8;
                     for (int i = 0; i < bucket.Paths.Count; i++)
-                    {
-                        int byteCount = Unicode.GetByteCount(bucket.Paths[i].Path);
-                        hashPayloadLen += 2 + byteCount;
-                    }
+                        hashPayloadLen += 2 + bucket.Paths[i].Length * sizeof(char);
 
-                    WriteChunkHeader(stream, ChunkIds.HASH, hashPayloadLen);
+                    WriteChunkHeader(stream, HlfFormat.Hash, hashPayloadLen);
 
                     hash.CopyTo(hashBuf);
                     stream.Write(hashBuf);
@@ -229,20 +217,19 @@ namespace NTFSHardLinkDedup.Src
 
                     for (int i = 0; i < bucket.Paths.Count; i++)
                     {
-                        string path = bucket.Paths[i].Path;
-                        int byteCount = Unicode.GetByteCount(path);
+                        string path = bucket.Paths[i];
+                        ReadOnlySpan<byte> pathBytes = MemoryMarshal.AsBytes(path.AsSpan());
+                        int needed = 2 + pathBytes.Length;
 
-                        if (rented.Length < byteCount)
+                        if (rented.Length < needed)
                         {
                             ArrayPool<byte>.Shared.Return(rented);
-                            rented = ArrayPool<byte>.Shared.Rent(byteCount);
+                            rented = ArrayPool<byte>.Shared.Rent(needed);
                         }
 
-                        int written = Unicode.GetBytes(path.AsSpan(), rented);
-
-                        BinaryPrimitives.WriteUInt16LittleEndian(i32[..2], (ushort)written);
-                        stream.Write(i32[..2]);
-                        stream.Write(rented.AsSpan(0, written));
+                        BinaryPrimitives.WriteUInt16LittleEndian(rented.AsSpan(0, 2), (ushort)pathBytes.Length);
+                        pathBytes.CopyTo(rented.AsSpan(2));
+                        stream.Write(rented, 0, needed);
                     }
                 }
             }
@@ -252,13 +239,16 @@ namespace NTFSHardLinkDedup.Src
             }
         }
 
-        public static async Task<HashStorageBuilder> RestoreFromFile(string filePath, int initialCapacity = 0)
+        public static async Task<HashStorageBuilder> RestoreFromFile(
+            string filePath,
+            int initialCapacity = 0,
+            CancellationToken cancellationToken = default)
         {
-            if (!HashListSearcher.IsValidFile(filePath))
-                throw new InvalidDataException("Invalid hashlist file.");
+            HashListSearcher searcher = await HashListSearcher
+                .OpenAsync(filePath, cancellationToken)
+                .ConfigureAwait(false);
 
-            var searcher = await HashListSearcher.OpenAsync(filePath);
-            return searcher.RestoreToBuilder(initialCapacity);
+            return searcher.RestoreToBuilder(initialCapacity, cancellationToken);
         }
 
         private static void WriteChunkHeader(Stream stream, ReadOnlySpan<byte> chunkId, long payloadLength)

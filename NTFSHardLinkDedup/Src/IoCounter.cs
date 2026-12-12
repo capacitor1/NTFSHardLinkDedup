@@ -1,8 +1,7 @@
-﻿using System;
-using System.Threading;
+using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-
+using System.Threading;
 
 namespace NTFSHardLinkDedup.Src
 {
@@ -23,54 +22,54 @@ namespace NTFSHardLinkDedup.Src
         private static extern bool GetProcessIoCounters(IntPtr hProcess, out IO_COUNTERS lpIoCounters);
 
         private readonly Process _process;
-        private System.Threading.Timer? _timer;
-        private readonly object _syncRoot = new();
+        private readonly Lock _syncRoot = new();
 
+        private System.Threading.Timer? _timer;
         private IO_COUNTERS _lastCounters;
         private long _lastTimestamp;
         private bool _disposed;
+        private bool _started;
 
-        /// <summary>
-        /// 当前读速度，单位：字节/秒
-        /// </summary>
-        public long ReadSpeed { get; private set; }
+        private long _readSpeed;
+        private long _writeSpeed;
 
-        /// <summary>
-        /// 当前写速度，单位：字节/秒
-        /// </summary>
-        public long WriteSpeed { get; private set; }
+        public long ReadSpeed => Volatile.Read(ref _readSpeed);
+        public long WriteSpeed => Volatile.Read(ref _writeSpeed);
 
         public IoCounter()
         {
             _process = Process.GetCurrentProcess();
 
             if (!GetProcessIoCounters(_process.Handle, out _lastCounters))
-            {
-                throw new InvalidOperationException("GetProcessIoCounters 初始化失败。");
-            }
+                throw new InvalidOperationException("GetProcessIoCounters initialization failed.");
         }
+
         public void Start()
         {
-            _lastTimestamp = Stopwatch.GetTimestamp();
+            lock (_syncRoot)
+            {
+                if (_disposed)
+                    throw new ObjectDisposedException(nameof(IoCounter));
+                if (_started)
+                    return;
 
-            _timer = new System.Threading.Timer(
-                callback: TimerCallback,
-                state: null,
-                dueTime: 200,
-                period: 200);
+                if (!GetProcessIoCounters(_process.Handle, out _lastCounters))
+                    throw new InvalidOperationException("GetProcessIoCounters initialization failed.");
+
+                _lastTimestamp = Stopwatch.GetTimestamp();
+                _timer = new System.Threading.Timer(TimerCallback, null, 200, 200);
+                _started = true;
+            }
         }
 
         private void TimerCallback(object? state)
         {
-            if (_disposed)
-                return;
-
             lock (_syncRoot)
             {
                 if (_disposed)
                     return;
 
-                if (!GetProcessIoCounters(_process.Handle, out var currentCounters))
+                if (!GetProcessIoCounters(_process.Handle, out IO_COUNTERS currentCounters))
                     return;
 
                 long currentTimestamp = Stopwatch.GetTimestamp();
@@ -85,8 +84,8 @@ namespace NTFSHardLinkDedup.Src
                 ulong readBytes = currentCounters.ReadTransferCount - _lastCounters.ReadTransferCount;
                 ulong writeBytes = currentCounters.WriteTransferCount - _lastCounters.WriteTransferCount;
 
-                ReadSpeed = (long)(readBytes / elapsedSeconds);
-                WriteSpeed = (long)(writeBytes / elapsedSeconds);
+                Volatile.Write(ref _readSpeed, (long)(readBytes / elapsedSeconds));
+                Volatile.Write(ref _writeSpeed, (long)(writeBytes / elapsedSeconds));
 
                 _lastCounters = currentCounters;
                 _lastTimestamp = currentTimestamp;
@@ -102,10 +101,9 @@ namespace NTFSHardLinkDedup.Src
 
                 _disposed = true;
                 _timer?.Dispose();
+                _timer = null;
                 _process.Dispose();
             }
-
-            GC.SuppressFinalize(this);
         }
     }
 }
